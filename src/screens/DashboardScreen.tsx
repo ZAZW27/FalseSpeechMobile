@@ -4,7 +4,7 @@
 // live SoundWave, clean Slider for chunk size (synced with the Widget's ruler scaler),
 // live Notification Banner, and Website Portal link.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Linking,
@@ -17,11 +17,17 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import Slider from '@react-native-community/slider';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import PlayButton from '../components/PlayButton';
 import SoundWave from '../components/SoundWave';
+import RecordedAudioPanel from '../components/RecordedAudioPanel';
+import SessionStatsModal from '../components/SessionStatsModal';
+import MobileTutorialModal, {
+  hasSeenMobileTutorial,
+} from '../components/MobileTutorialModal';
 import {
   AudioCaptureMode,
   LiveControllerSnapshot,
@@ -41,8 +47,9 @@ import {
   tracking,
   typography,
 } from '../theme';
-import { STORAGE_KEYS, WEB_APP_URL } from '../config';
+import { WEB_APP_URL } from '../config';
 import type { RootStackParamList } from '../config';
+import { clearStoredSession } from '../services/authSession';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
 
@@ -118,11 +125,41 @@ const requestAudioAndNotificationPermissions = async (): Promise<boolean> => {
   }
 };
 
+const DASHBOARD_TAB_KEY = '@false_speech/dashboard_tab';
+
 const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   const [snap, setSnap] = useState<LiveControllerSnapshot>(
     listeningController.getSnapshot(),
   );
   const [chunkDraft, setChunkDraft] = useState(snap.chunkSize);
+  const [tutorialVisible, setTutorialVisible] = useState(false);
+  const [statsVisible, setStatsVisible] = useState(false);
+  const [inputPickerOpen, setInputPickerOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'live' | 'recorded'>('live');
+  const playBusyRef = useRef(false);
+
+  useEffect(() => {
+    hasSeenMobileTutorial().then(seen => {
+      if (!seen) {
+        setTutorialVisible(true);
+      }
+    });
+    AsyncStorage.getItem(DASHBOARD_TAB_KEY)
+      .then(saved => {
+        if (saved === 'live' || saved === 'recorded') {
+          setActiveTab(saved);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSelectTab = (tab: 'live' | 'recorded'): void => {
+    if (isActive && tab === 'recorded') {
+      return;
+    }
+    setActiveTab(tab);
+    AsyncStorage.setItem(DASHBOARD_TAB_KEY, tab).catch(() => {});
+  };
 
   const goToLogin = useCallback((): void => {
     navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
@@ -145,19 +182,32 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   const isActive = snap.session !== 'idle';
 
   const handlePlayPress = async (): Promise<void> => {
+    if (playBusyRef.current) {
+      return;
+    }
     if (isActive) {
-      await listeningController.stop();
+      playBusyRef.current = true;
+      try {
+        await listeningController.stop();
+      } finally {
+        playBusyRef.current = false;
+      }
       return;
     }
 
-    const granted = await requestAudioAndNotificationPermissions();
-    if (!granted) {
-      return;
-    }
+    playBusyRef.current = true;
+    try {
+      const granted = await requestAudioAndNotificationPermissions();
+      if (!granted) {
+        return;
+      }
 
-    const res = await listeningController.start();
-    if (!res.ok && res.error === 'SESSION_EXPIRED') {
-      goToLogin();
+      const res = await listeningController.start();
+      if (!res.ok && res.error === 'SESSION_EXPIRED') {
+        goToLogin();
+      }
+    } finally {
+      playBusyRef.current = false;
     }
   };
 
@@ -166,15 +216,12 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
     listeningController.setCaptureMode(mode);
+    setInputPickerOpen(false);
   };
 
   const performLogout = async (): Promise<void> => {
-    await listeningController.stop();
-    try {
-      await AsyncStorage.removeItem(STORAGE_KEYS.accessToken);
-    } catch (error) {
-      console.warn('[Dashboard] Failed to clear session', error);
-    }
+    await listeningController.stopAndDismissNotification();
+    await clearStoredSession(true);
     goToLogin();
   };
 
@@ -210,7 +257,7 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
     typeof snap.realPercent === 'number';
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       {/* Navbar */}
       <View style={styles.navbar}>
         <Text style={styles.brand}>False Speech</Text>
@@ -225,16 +272,88 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
         </TouchableOpacity>
       </View>
 
+      <View style={styles.bodyWrap}>
+        {/* Top-right docked banner button (left-only border radius) to open Current Session Stats */}
+        <TouchableOpacity
+          style={styles.statsBannerBtn}
+          onPress={() => setStatsVisible(true)}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Open current session statistics"
+        >
+          <Ionicons name="bar-chart-outline" size={18} color={colors.accent} />
+          {snap.sessionChunks.length > 0 && (
+            <View style={styles.statsBadge}>
+              <Text style={styles.statsBadgeText}>
+                {snap.sessionChunks.length > 99
+                  ? '99+'
+                  : snap.sessionChunks.length}
+              </Text>
+            </View>
+          )}
+        </TouchableOpacity>
+
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        {/* Play button */}
+        {/* Live | Recorded Mode Switcher (matches Web Dashboard) */}
+        <View style={styles.tabRow}>
+          <TouchableOpacity
+            style={[styles.tabPill, activeTab === 'live' && styles.tabPillActive]}
+            onPress={() => handleSelectTab('live')}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'live' }}
+          >
+            <View
+              style={[
+                styles.tabDot,
+                activeTab === 'live' && styles.tabDotLive,
+              ]}
+            />
+            <Text
+              style={[
+                styles.tabText,
+                activeTab === 'live' && styles.tabTextActive,
+              ]}
+            >
+              Live
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.tabPill,
+              activeTab === 'recorded' && styles.tabPillActive,
+              isActive && styles.modePillDisabled,
+            ]}
+            onPress={() => handleSelectTab('recorded')}
+            disabled={isActive}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'recorded' }}
+          >
+            <Text
+              style={[
+                styles.tabText,
+                activeTab === 'recorded' && styles.tabTextActive,
+              ]}
+            >
+              Recorded
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {activeTab === 'recorded' ? (
+          <RecordedAudioPanel />
+        ) : (
+          <>
+        {/* Play button with real-time sound-reactive pulse rings */}
         <View style={styles.playWrap}>
           <PlayButton
             size="xl"
             playing={isActive}
             pulse={isActive}
+            volume={snap.volume}
             label={isActive ? 'Stop listening' : 'Start listening'}
             onPress={handlePlayPress}
           />
@@ -264,50 +383,97 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
           )}
         </View>
 
-        {/* Capture Source Selector: System Audio (YouTube/Apps) vs Microphone */}
-        <View style={styles.modeRow}>
-          <TouchableOpacity
-            style={[
-              styles.modePill,
-              snap.captureMode === 'system' && styles.modePillActive,
-              isActive && styles.modePillDisabled,
-            ]}
-            onPress={() => handleSelectMode('system')}
-            disabled={isActive}
-            accessibilityRole="button"
-            accessibilityLabel="System Audio"
-          >
-            <Text
-              style={[
-                styles.modePillText,
-                snap.captureMode === 'system' && styles.modePillTextActive,
-              ]}
+        {/* Cached Audio Input + AI Pop-up Alerts Toggle */}
+        <View style={styles.prefsRow}>
+          <View style={styles.prefCard}>
+            <View style={styles.prefInfo}>
+              <Text style={styles.prefLabel}>AUDIO INPUT</Text>
+              <Text style={styles.prefValue}>
+                {snap.captureMode === 'system' ? 'System Audio' : 'Microphone'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.smallBtn, isActive && styles.modePillDisabled]}
+              onPress={() => setInputPickerOpen(v => !v)}
+              disabled={isActive}
+              accessibilityRole="button"
+              accessibilityLabel="Change audio input"
             >
-              System Audio
-            </Text>
-          </TouchableOpacity>
+              <Text style={styles.smallBtnText}>
+                {inputPickerOpen ? 'Done' : 'Change'}
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           <TouchableOpacity
             style={[
-              styles.modePill,
-              snap.captureMode === 'mic' && styles.modePillActive,
-              isActive && styles.modePillDisabled,
+              styles.alertToggleCard,
+              snap.aiAlertsEnabled && styles.alertToggleActive,
             ]}
-            onPress={() => handleSelectMode('mic')}
-            disabled={isActive}
-            accessibilityRole="button"
-            accessibilityLabel="Microphone"
+            onPress={() =>
+              listeningController.setAiAlertsEnabled(!snap.aiAlertsEnabled)
+            }
+            accessibilityRole="switch"
+            accessibilityState={{ checked: snap.aiAlertsEnabled }}
+            accessibilityLabel="Toggle AI pop-up alerts"
           >
+            <Text style={styles.prefLabel}>AI POP-UP ALERTS</Text>
             <Text
               style={[
-                styles.modePillText,
-                snap.captureMode === 'mic' && styles.modePillTextActive,
+                styles.alertToggleValue,
+                snap.aiAlertsEnabled && styles.alertToggleValueOn,
               ]}
             >
-              Microphone
+              {snap.aiAlertsEnabled ? 'ON (3+ spikes)' : 'OFF'}
             </Text>
           </TouchableOpacity>
         </View>
+
+        {inputPickerOpen && (
+          <View style={styles.modeRow}>
+            <TouchableOpacity
+              style={[
+                styles.modePill,
+                snap.captureMode === 'system' && styles.modePillActive,
+                isActive && styles.modePillDisabled,
+              ]}
+              onPress={() => handleSelectMode('system')}
+              disabled={isActive}
+              accessibilityRole="button"
+              accessibilityLabel="System Audio"
+            >
+              <Text
+                style={[
+                  styles.modePillText,
+                  snap.captureMode === 'system' && styles.modePillTextActive,
+                ]}
+              >
+                System Audio
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.modePill,
+                snap.captureMode === 'mic' && styles.modePillActive,
+                isActive && styles.modePillDisabled,
+              ]}
+              onPress={() => handleSelectMode('mic')}
+              disabled={isActive}
+              accessibilityRole="button"
+              accessibilityLabel="Microphone"
+            >
+              <Text
+                style={[
+                  styles.modePillText,
+                  snap.captureMode === 'mic' && styles.modePillTextActive,
+                ]}
+              >
+                Microphone
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Live Sound Wave Visualizer */}
         <SoundWave volume={snap.volume} active={isActive} />
@@ -339,20 +505,36 @@ const DashboardScreen: React.FC<Props> = ({ navigation }) => {
             Audio is analysed in {chunkDraft}-second chunks (synced with widget).
           </Text>
         </View>
+          </>
+        )}
 
-        {/* Link to Web Portal for Payments, Profile & Full History (SRS 1.3) */}
-        <TouchableOpacity
-          style={styles.webLinkButton}
-          onPress={handleOpenWebsite}
-          activeOpacity={0.8}
-          accessibilityRole="link"
-          accessibilityLabel="Manage plan, billing and history on website"
-        >
-          <Text style={styles.webLinkText}>
-            Manage plan, billing &amp; history on Web ↗
-          </Text>
-        </TouchableOpacity>
       </ScrollView>
+      </View>
+
+      {/* Fixed bottom-right Tutorial replay button */}
+      <TouchableOpacity
+        style={styles.tutorialFab}
+        onPress={() => setTutorialVisible(true)}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel="Open mobile tutorial"
+      >
+        <Text style={styles.tutorialFabIcon}>?</Text>
+        <Text style={styles.tutorialFabText}>Tutorial</Text>
+      </TouchableOpacity>
+
+      <SessionStatsModal
+        visible={statsVisible}
+        onClose={() => setStatsVisible(false)}
+        sessionChunks={snap.sessionChunks}
+        isListening={isActive}
+        chunkSize={snap.chunkSize}
+      />
+
+      <MobileTutorialModal
+        visible={tutorialVisible}
+        onClose={() => setTutorialVisible(false)}
+      />
     </SafeAreaView>
   );
 };
@@ -361,6 +543,86 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  bodyWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+  statsBannerBtn: {
+    position: 'absolute',
+    top: spacing.md,
+    right: 0,
+    zIndex: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: alpha(colors.backSecondary, 0.92),
+    borderWidth: 1.5,
+    borderRightWidth: 0,
+    borderColor: alpha(colors.accent, 0.55),
+    borderTopLeftRadius: 16,
+    borderBottomLeftRadius: 16,
+    borderTopRightRadius: 0,
+    borderBottomRightRadius: 0,
+    paddingLeft: 14,
+    paddingRight: 12,
+    paddingVertical: 10,
+    elevation: 6,
+  },
+  statsBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  statsBadgeText: {
+    color: colors.textOnAccent,
+    fontFamily: fonts.extrabold,
+    fontSize: 10,
+  },
+  tabRow: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    backgroundColor: alpha(colors.card, 0.55),
+    borderRadius: radii.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 4,
+    marginBottom: spacing.lg,
+    gap: 4,
+  },
+  tabPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    borderRadius: radii.full,
+  },
+  tabPillActive: {
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: alpha(colors.text, 0.18),
+  },
+  tabDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.textSubtle,
+  },
+  tabDotLive: {
+    backgroundColor: colors.fake,
+  },
+  tabText: {
+    color: colors.textSubtle,
+    fontFamily: fonts.bold,
+    fontSize: fontSizes.xs,
+  },
+  tabTextActive: {
+    color: colors.text,
   },
   navbar: {
     flexDirection: 'row',
@@ -387,14 +649,15 @@ const styles = StyleSheet.create({
   logoutText: {
     fontFamily: fonts.semibold,
     fontSize: fontSizes.sm,
-    color: colors.accent,
+    color: colors.text,
   },
   content: {
     flexGrow: 1,
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-start',
     paddingHorizontal: spacing['2xl'],
     paddingVertical: spacing.lg,
+    paddingBottom: 96,
   },
   playWrap: {
     paddingVertical: 24,
@@ -423,11 +686,80 @@ const styles = StyleSheet.create({
     color: colors.textSubtle,
     textAlign: 'center',
   },
+  prefsRow: {
+    flexDirection: 'row',
+    alignSelf: 'stretch',
+    gap: spacing.sm,
+    marginTop: spacing.lg,
+  },
+  prefCard: {
+    flex: 1.3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: alpha(colors.backSecondary, 0.4),
+    borderWidth: sizes.borderWidth,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  prefInfo: {
+    flex: 1,
+    paddingRight: spacing.xs,
+  },
+  prefLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 10,
+    color: colors.textSubtle,
+    letterSpacing: 0.6,
+  },
+  prefValue: {
+    fontFamily: fonts.bold,
+    fontSize: fontSizes.xs,
+    color: colors.text,
+    marginTop: 2,
+  },
+  smallBtn: {
+    borderWidth: 1,
+    borderColor: alpha(colors.text, 0.25),
+    backgroundColor: alpha(colors.text, 0.08),
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+  },
+  smallBtnText: {
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+    color: colors.text,
+  },
+  alertToggleCard: {
+    flex: 1,
+    justifyContent: 'center',
+    backgroundColor: alpha(colors.backSecondary, 0.4),
+    borderWidth: sizes.borderWidth,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  alertToggleActive: {
+    borderColor: alpha(colors.accent, 0.55),
+  },
+  alertToggleValue: {
+    fontFamily: fonts.bold,
+    fontSize: fontSizes.xs,
+    color: colors.textSubtle,
+    marginTop: 2,
+  },
+  alertToggleValueOn: {
+    color: colors.accent,
+  },
   modeRow: {
     flexDirection: 'row',
     alignSelf: 'stretch',
     gap: spacing.md,
-    marginTop: spacing.lg,
+    marginTop: spacing.sm,
   },
   modePill: {
     flex: 1,
@@ -440,8 +772,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   modePillActive: {
-    borderColor: colors.accent,
-    backgroundColor: alpha(colors.accent, 0.14),
+    borderColor: alpha(colors.text, 0.45),
+    backgroundColor: alpha(colors.text, 0.12),
   },
   modePillDisabled: {
     opacity: 0.5,
@@ -452,12 +784,12 @@ const styles = StyleSheet.create({
     color: colors.textSubtle,
   },
   modePillTextActive: {
-    color: colors.accent,
+    color: colors.text,
   },
   sliderCard: {
     alignSelf: 'stretch',
     marginTop: spacing.xl,
-    backgroundColor: alpha(colors.backSecondary, 0.35),
+    backgroundColor: alpha(colors.backSecondary, 0.4),
     borderWidth: sizes.borderWidth,
     borderColor: colors.border,
     borderRadius: radii.xl,
@@ -473,12 +805,12 @@ const styles = StyleSheet.create({
   sliderLabel: {
     fontFamily: fonts.medium,
     fontSize: fontSizes.sm,
-    color: colors.textBody,
+    color: colors.textSubtle,
   },
   sliderValue: {
     fontFamily: fonts.bold,
     fontSize: fontSizes.base,
-    color: colors.accent,
+    color: colors.text,
   },
   slider: {
     width: '100%',
@@ -497,14 +829,39 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xl,
     borderRadius: radii.full,
     borderWidth: sizes.borderWidth,
-    borderColor: alpha(colors.accent, 0.4),
-    backgroundColor: alpha(colors.accent, 0.08),
+    borderColor: colors.border,
+    backgroundColor: alpha(colors.backSecondary, 0.4),
   },
   webLinkText: {
     fontFamily: fonts.semibold,
     fontSize: fontSizes.sm,
-    color: colors.accent,
+    color: colors.text,
     textAlign: 'center',
+  },
+  tutorialFab: {
+    position: 'absolute',
+    right: spacing.xl,
+    bottom: spacing.xl,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.background,
+    borderWidth: 2,
+    borderColor: colors.border,
+    borderRadius: radii.full,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    elevation: 6,
+  },
+  tutorialFabIcon: {
+    fontFamily: fonts.extrabold,
+    fontSize: fontSizes.xs,
+    color: colors.accent,
+  },
+  tutorialFabText: {
+    fontFamily: fonts.bold,
+    fontSize: fontSizes.xs,
+    color: colors.text,
   },
 });
 

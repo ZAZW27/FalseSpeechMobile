@@ -79,6 +79,8 @@ export interface PlayButtonProps {
   playing?: boolean;
   /** Pulsing outer ring (default true; Dashboard ties it to `playing`). */
   pulse?: boolean;
+  /** Live audio volume (0..100) driving real-time bang-bang reactive ring expansion. */
+  volume?: number;
   /** Accessibility label. */
   label?: string;
   /** Replaces Vue's @click. */
@@ -96,6 +98,7 @@ const PlayButton: React.FC<PlayButtonProps> = ({
   size = 'lg',
   playing = false,
   pulse = true,
+  volume = 0,
   label = 'Start listening',
   onPress,
   disabled = false,
@@ -103,8 +106,37 @@ const PlayButton: React.FC<PlayButtonProps> = ({
 }) => {
   const s = SIZES[size] ?? SIZES.lg;
 
-  const pulseAnim = useRef(new Animated.Value(0)).current; // animate-pulse-ring
-  const pressAnim = useRef(new Animated.Value(1)).current; // tap feedback (replaces hover:scale-105)
+  const pulseAnim = useRef(new Animated.Value(0)).current; // ambient pulse ring
+  const volumeAnim = useRef(new Animated.Value(0)).current; // real-time sound-reactive bang-bang scale
+  const pressAnim = useRef(new Animated.Value(1)).current; // tap feedback
+
+  // Fast punchy response to live audio volume (0..100)
+  useEffect(() => {
+    const normalized = playing ? Math.min(1, Math.max(0, volume / 75)) : 0;
+    Animated.timing(volumeAnim, {
+      toValue: normalized,
+      duration: normalized > 0.15 ? 55 : 140,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start();
+  }, [playing, volume, volumeAnim]);
+
+  const reactiveOuterScale = volumeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.38],
+  });
+  const reactiveOuterOpacity = volumeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.35, 0.95],
+  });
+  const reactiveInnerScale = volumeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.2],
+  });
+  const reactiveDiscScale = volumeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.06],
+  });
 
   // @keyframes pulse-ring: scale 1 -> 1.25, opacity .5 -> 0, 2.4s ease-out, infinite
   useEffect(() => {
@@ -197,14 +229,22 @@ const PlayButton: React.FC<PlayButtonProps> = ({
         />
       )}
 
-      {/* Outer ring: border-lime-300/30 bg-lime-200/5 */}
-      <View
+      {/* Sound-reactive Outer Bass Ring (expands & glows dynamically to live audio) */}
+      <Animated.View
         pointerEvents="none"
-        style={[styles.fill, styles.outerRing, { borderRadius: s.dim / 2 }]}
+        style={[
+          styles.fill,
+          styles.outerRing,
+          {
+            borderRadius: s.dim / 2,
+            opacity: playing ? reactiveOuterOpacity : 1,
+            transform: [{ scale: reactiveOuterScale }],
+          },
+        ]}
       />
 
-      {/* Inner ring: border-lime-300/40 bg-lime-200/10 */}
-      <View
+      {/* Sound-reactive Inner Punch Ring */}
+      <Animated.View
         pointerEvents="none"
         style={[
           styles.innerRing,
@@ -214,16 +254,17 @@ const PlayButton: React.FC<PlayButtonProps> = ({
             right: s.ring,
             bottom: s.ring,
             borderRadius: s.dim / 2,
+            transform: [{ scale: reactiveInnerScale }],
           },
         ]}
       />
 
-      {/* Glow (stand-in for box-shadow 0 0 Npx rgba(182,242,60,.45)) */}
+      {/* Glow */}
       {glowLayers.map(layer => (
         <View key={layer.key} pointerEvents="none" style={layer.style} />
       ))}
 
-      {/* Gradient disc with icon */}
+      {/* Gradient disc with icon (subtly thumps with voice peaks) */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -234,7 +275,7 @@ const PlayButton: React.FC<PlayButtonProps> = ({
             width: discSize,
             height: discSize,
             borderRadius: discSize / 2,
-            transform: [{ scale: pressAnim }],
+            transform: [{ scale: Animated.multiply(pressAnim, reactiveDiscScale) }],
           },
         ]}
       >

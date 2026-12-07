@@ -34,6 +34,13 @@
             <data android:scheme="falsespeech" android:host="open" />
         </intent-filter>
       </activity>
+      <activity
+        android:name=".QuickCaptureActivity"
+        android:theme="@style/Theme.FalseSpeech.Translucent"
+        android:excludeFromRecents="true"
+        android:launchMode="singleTask"
+        android:taskAffinity=""
+        android:exported="false" />
       <receiver
         android:name="com.reactnativeandroidwidget.RNWidgetProvider"
         android:exported="true"
@@ -49,5 +56,8 @@
         android:name=".FalseSpeechListeningService"
         android:exported="false"
         android:foregroundServiceType="microphone|mediaProjection" />
+      <receiver
+        android:name=".FalseSpeechNotificationReceiver"
+        android:exported="false" />
     </application>
 </manifest>

@@ -1,10 +1,10 @@
 // src/widgets/WidgetTaskHandler.tsx
 // Headless task handler for the Android Home Screen Widget.
-// Delegates directly to listeningController so tapping START/STOP or -/+ on the widget
-// triggers the real Foreground Service, Live Notification Banner, WebSocket stream,
-// and stays 100% synchronized with DashboardScreen.
+// Checks BOTH live JS state AND native Kotlin state so STOP always stops reliably,
+// and START opens the transparent on-homepage audio source picker without pulling up MainActivity.
 
 import React from 'react';
+import { Linking } from 'react-native';
 import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
 import {
   DECREMENT_CHUNK_ACTION,
@@ -22,6 +22,8 @@ import {
 } from '../services/listeningController';
 import type { PersistedWidgetState } from '../services/listeningController';
 import type { WidgetStatus } from './FalseSpeechWidget';
+import { getNativeAudioState } from '../services/audioBridge';
+import { getValidAccessToken } from '../services/authSession';
 
 export { WIDGET_STATE_KEY, WIDGET_STATUS_KEY };
 export type WidgetSyncState = PersistedWidgetState;
@@ -54,6 +56,7 @@ export async function WidgetTaskHandler(
     case 'WIDGET_ADDED':
     case 'WIDGET_UPDATE':
     case 'WIDGET_RESIZED': {
+      await listeningController.reconcileWithNative();
       const state = await readPersistedWidgetState();
       renderWidget(
         <FalseSpeechWidget
@@ -70,25 +73,52 @@ export async function WidgetTaskHandler(
       const current = await readPersistedWidgetState();
 
       if (clickAction === TOGGLE_LISTENING_ACTION) {
-        if (current.status === 'IDLE') {
-          // Immediately render STOP state, then start real foreground service + WS
-          renderWidget(
-            <FalseSpeechWidget
-              status="LISTENING"
-              fakePercent={null}
-              realPercent={null}
-              chunkSize={current.chunkSize}
-            />,
-          );
-          await listeningController.start();
-        } else {
-          await listeningController.stop();
+        const jsActive = listeningController.getSnapshot().session !== 'idle';
+        const nativeState = await getNativeAudioState();
+        const nativeActive = Boolean(
+          nativeState?.isRecording || nativeState?.isServiceListening,
+        );
+        const isAnyActive = jsActive || nativeActive || current.status !== 'IDLE';
+
+        if (isAnyActive) {
+          // ALWAYS force stop both native service and JS controller, then render IDLE immediately
+          await listeningController.stop(null);
+          const fresh = await readPersistedWidgetState();
           renderWidget(
             <FalseSpeechWidget
               status="IDLE"
               fakePercent={null}
               realPercent={null}
-              chunkSize={current.chunkSize}
+              chunkSize={fresh.chunkSize}
+            />,
+          );
+        } else {
+          // Verify auth silently first; only open Login screen if completely logged out
+          const token = await getValidAccessToken();
+          if (!token) {
+            renderWidget(
+              <FalseSpeechWidget
+                status="IDLE"
+                fakePercent={null}
+                realPercent={null}
+                chunkSize={current.chunkSize}
+              />,
+            );
+            Linking.openURL('falsespeech://open').catch(() => {});
+            break;
+          }
+
+          // Open transparent Internal/External picker right over the Home Screen
+          const res = await listeningController.start({
+            promptSourceOverHome: true,
+          });
+          const latest = await readPersistedWidgetState();
+          renderWidget(
+            <FalseSpeechWidget
+              status={res.ok ? latest.status : 'IDLE'}
+              fakePercent={res.ok ? latest.fakePercent : null}
+              realPercent={res.ok ? latest.realPercent : null}
+              chunkSize={latest.chunkSize}
             />,
           );
         }
@@ -102,11 +132,12 @@ export async function WidgetTaskHandler(
         const delta = clickAction === INCREMENT_CHUNK_ACTION ? 1 : -1;
         const nextChunk = clampChunkSeconds(current.chunkSize + delta);
         await listeningController.setChunkSize(nextChunk);
+        const latest = await readPersistedWidgetState();
         renderWidget(
           <FalseSpeechWidget
-            status={current.status}
-            fakePercent={current.fakePercent}
-            realPercent={current.realPercent}
+            status={latest.status}
+            fakePercent={latest.fakePercent}
+            realPercent={latest.realPercent}
             chunkSize={nextChunk}
           />,
         );

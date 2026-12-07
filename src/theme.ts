@@ -65,9 +65,9 @@ export const colors = {
   border: base.backSecondary,
   accent: base.brandGreen,
 
-  text: base.white,
-  textBody: base.muted, // `text-muted`
-  textSubtle: alpha(base.secondary, 0.7), // `text-secondary/70` (topbar subtitle)
+  text: '#f1f5f9', // soft off-white (slate-100, matches calm Web palette)
+  textBody: '#cbd5e1', // neutral slate-300
+  textSubtle: '#94a3b8', // neutral slate-400 (no exhausting green tint)
   textOnAccent: base.backPrime, // dark text on lime buttons
 
   // Decorative blobs from hero.vue
@@ -78,17 +78,16 @@ export const colors = {
   // Detection result colors (Dashboard: REAL / FAKE / WAITING)
   real: base.brandGreen,
   fake: base.danger,
-  waiting: alpha(base.muted, 0.6),
+  waiting: '#94a3b8',
 
-  // Play button (PlayButton.vue)
-  playRing: alpha(base.lime400, 0.4), // border-lime-400/40 (pulse ring)
-  playOuterBorder: alpha(base.lime300, 0.3), // border-lime-300/30
-  playOuterFill: alpha(base.lime200, 0.05), // bg-lime-200/5
-  playInnerBorder: alpha(base.lime300, 0.4), // border-lime-300/40
-  playInnerFill: alpha(base.lime200, 0.1), // bg-lime-200/10
-  playGlow: '#B6F23C', // rgb(182,242,60) used by the glow shadows
-  // text-mist-800/80 -> approximated with back-prime (mist palette not in the CSS you sent)
-  playIcon: alpha(base.backPrime, 0.8),
+  // Play button (calm main brand green instead of harsh neon lime)
+  playRing: alpha(base.brandGreen, 0.55),
+  playOuterBorder: alpha(base.brandGreen, 0.35),
+  playOuterFill: alpha(base.brandGreen, 0.06),
+  playInnerBorder: alpha(base.brandGreen, 0.45),
+  playInnerFill: alpha(base.brandGreen, 0.1),
+  playGlow: base.brandGreen,
+  playIcon: alpha(base.backPrime, 0.85),
 };
 
 export type ThemeColors = typeof colors;
@@ -240,7 +239,7 @@ export const radii = {
 export const sizes = {
   inputHeight: 52,
   buttonHeight: 52,
-  borderWidth: 1,
+  borderWidth: 2,
 } as const;
 
 // ---------------------------------------------------------------------------

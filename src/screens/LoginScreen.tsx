@@ -1,5 +1,5 @@
 // src/screens/LoginScreen.tsx
-// Minimalist dark login. Paying accounts (Pro, Pro Max, Lifetime) may use the Android app.
+// Minimalist dark login. Only Pro Max & Lifetime accounts may use the Android app.
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -15,7 +15,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   alpha,
@@ -27,8 +26,9 @@ import {
   spacing,
   typography,
 } from '../theme';
-import { API_BASE_URL, STORAGE_KEYS, WEB_APP_URL } from '../config';
+import { API_BASE_URL, WEB_APP_URL } from '../config';
 import type { RootStackParamList } from '../config';
+import { saveSession } from '../services/authSession';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Login'>;
 
@@ -42,7 +42,7 @@ type FocusedField = 'identifier' | 'password' | null;
 const REQUEST_TIMEOUT_MS = 15000;
 
 // Tiers that are NOT allowed to use the Android app (server also enforces HTTP 403).
-const BLOCKED_TIERS: ReadonlyArray<string> = ['free'];
+const BLOCKED_TIERS: ReadonlyArray<string> = ['free', 'pro'];
 
 const describeLoginError = (error: unknown): string => {
   if (axios.isAxiosError(error)) {
@@ -134,7 +134,7 @@ const LoginScreen: React.FC<Props> = ({ navigation }) => {
         return;
       }
 
-      await AsyncStorage.setItem(STORAGE_KEYS.accessToken, data.access_token);
+      await saveSession(data.access_token, identifier, password);
       navigation.replace('Dashboard');
     } catch (error) {
       Alert.alert('Login failed', describeLoginError(error));

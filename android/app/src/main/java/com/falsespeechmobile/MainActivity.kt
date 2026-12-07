@@ -1,6 +1,9 @@
 package com.falsespeechmobile
 
+import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -10,6 +13,24 @@ class MainActivity : ReactActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
+    handleNotificationStartIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleNotificationStartIntent(intent)
+  }
+
+  private fun handleNotificationStartIntent(intent: Intent?) {
+    if (intent?.action == FalseSpeechListeningService.ACTION_NOTIF_START) {
+      // Clear action so configuration changes / activity recreations don't re-trigger
+      intent.action = Intent.ACTION_MAIN
+      // Wait briefly until MainActivity is focused and Android finishes collapsing the notification shade
+      Handler(Looper.getMainLooper()).postDelayed({
+        FalseSpeechListeningService.onNotificationCommand?.invoke("start")
+      }, 350L)
+    }
   }
 
   /**
